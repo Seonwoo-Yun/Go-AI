@@ -8,6 +8,10 @@ class GoEnv:
     - 행동 공간(Action): 0 ~ 80 (9x9 좌표), 81 (Pass)
     """
     def __init__(self, board_size=9, komi=5.5, max_steps=200):
+        if board_size <= 0:
+            raise ValueError("board_size는 1 이상이어야 합니다.")
+        if max_steps <= 0:
+            raise ValueError("max_steps는 1 이상이어야 합니다.")
         self.board_size = board_size
         self.komi = komi
         self.max_steps = max_steps
@@ -73,6 +77,11 @@ class GoEnv:
 
     def _is_valid_place(self, r, c, player):
         """(r, c) 위치에 player가 착수하는 것이 합법적인지 검사합니다."""
+        if not (0 <= r < self.board_size and 0 <= c < self.board_size):
+            return False
+        if player not in (1, -1):
+            return False
+
         # 1. 이미 돌이 놓여있는 경우
         if self.board[r, c] != 0:
             return False
@@ -127,7 +136,11 @@ class GoEnv:
         if self.done:
             raise ValueError("이미 종료된 게임입니다. reset()을 호출하세요.")
 
-        self.step_count += 1
+        if isinstance(action, bool) or not isinstance(action, (int, np.integer)):
+            raise ValueError(f"행동은 정수 인덱스여야 합니다: {action!r}")
+        if not 0 <= action < self.action_size:
+            raise ValueError(f"행동 인덱스가 범위를 벗어났습니다: {action}")
+
         opponent = -self.current_player
 
         # 1. 패스(Pass) 처리
@@ -163,6 +176,9 @@ class GoEnv:
                 self.ko_point = captured_stones[0]
             else:
                 self.ko_point = None
+
+        # 불법 수는 위에서 예외로 거부하므로, 유효한 행동만 수순에 반영합니다.
+        self.step_count += 1
 
         # 2. 종료 조건 확인 (연속 2회 패스 또는 최대 수 도달)
         if self.consecutive_passes >= 2 or self.step_count >= self.max_steps:

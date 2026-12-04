@@ -33,25 +33,44 @@ class MCTS:
     AlphaZero 스타일의 PUCT(Polynomial Upper Confidence Trees) 기반 MCTS 탐색기
     """
     def __init__(self, model, c_puct=1.414, num_simulations=100):
+        if c_puct < 0:
+            raise ValueError("c_puct는 0 이상이어야 합니다.")
+        if num_simulations <= 0:
+            raise ValueError("num_simulations는 1 이상이어야 합니다.")
         self.model = model
         self.c_puct = c_puct                  # 탐색(Exploration)과 집중(Exploitation)의 균형 계수
         self.num_simulations = num_simulations  # 한 수 둘 때마다 돌릴 시뮬레이션 횟수
+
+    def _evaluate_state(self, env):
+        """현재 국면을 모델의 장치에서 평가하고, 원래 train/eval 모드를 복원합니다."""
+        device = next(self.model.parameters()).device
+        state_tensor = torch.as_tensor(
+            env.get_encoded_state(), dtype=torch.float32, device=device
+        ).unsqueeze(0)
+
+        was_training = self.model.training
+        self.model.eval()
+        try:
+            with torch.no_grad():
+                policy_logits, value = self.model(state_tensor)
+        finally:
+            self.model.train(was_training)
+
+        policy = F.softmax(policy_logits, dim=1)[0].cpu().numpy()
+        return policy, float(value.item())
 
     def search(self, env):
         """
         현재 환경(env) 상태를 기반으로 지정된 횟수만큼 MCTS 시뮬레이션을 수행하고,
         각 행동에 대한 방문 횟수 확률 분포(Policy Target)를 반환합니다.
         """
+        if env.done:
+            raise ValueError("종료된 게임에서는 MCTS 탐색을 할 수 없습니다.")
+
         root = Node(prior=1.0)
         
         # 1. 초기 루트 노드 확장 및 신경망 평가
-        state_tensor = torch.FloatTensor(env.get_encoded_state()).unsqueeze(0)
-        if next(self.model.parameters()).is_cuda:
-            state_tensor = state_tensor.cuda()
-
-        with torch.no_grad():
-            policy_logits, value = self.model(state_tensor)
-            policy = F.softmax(policy_logits, dim=1).cpu().numpy()[0]
+        policy, _ = self._evaluate_state(env)
 
         valid_moves = env.get_valid_moves()
         policy = policy * valid_moves  # 유효하지 않은 수는 확률 0으로 마스킹
@@ -83,14 +102,7 @@ class MCTS:
             value = 0.0
             if not sim_env.done:
                 # 게임이 끝나지 않았다면 신경망을 통해 현재 국면 평가
-                state_tensor = torch.FloatTensor(sim_env.get_encoded_state()).unsqueeze(0)
-                if next(self.model.parameters()).is_cuda:
-                    state_tensor = state_tensor.cuda()
-
-                with torch.no_grad():
-                    policy_logits, val_tensor = self.model(state_tensor)
-                    policy = F.softmax(policy_logits, dim=1).cpu().numpy()[0]
-                    value = val_tensor.item()
+                policy, value = self._evaluate_state(sim_env)
 
                 valid_moves = sim_env.get_valid_moves()
                 policy = policy * valid_moves
@@ -111,8 +123,8 @@ class MCTS:
             # --- [Step C: Backpropagation (역전파)] ---
             # 탐색 경로를 거슬러 올라가며 방문 횟수(N)와 가치 합산(W) 업데이트
             # 턴이 바뀔 때마다 관점이 반대(-value)가 됨을 주의
-            #(s,a)->s'에서 현재 value는 s'차례 플레이어의 가치이므로 이를 s차례 플레이어의 가치로
-            #바꾸기위해 -부호를 붙인다
+            # value는 리프에서 둘 차례인 플레이어 관점입니다. 자식 노드에는
+            # 그 수를 둔 부모 플레이어 관점으로 저장해 PUCT에서 바로 비교합니다.
             current_value = -value  
             while node is not None:
                 node.visit_count += 1
@@ -159,11 +171,16 @@ class MCTS:
         - temperature = 1.0: 방문 횟수에 비례한 확률적 선택 (학습용 Self-Play 시 탐험 유도)
         - temperature -> 0: 가장 많이 방문한 최적의 수만 선택 (실전 대국 / 평가용)
         """
+        if not np.isfinite(temperature) or temperature < 0:
+            raise ValueError("temperature는 유한한 0 이상 값이어야 합니다.")
+
         action_visits = self.search(env)
 
         if temperature == 0:
             # 가장 방문 횟수가 많은 행동 1개만 1.0, 나머지는 0.0
-            best_action = np.argmax(action_visits)
+            valid_moves = env.get_valid_moves()
+            valid_actions = np.flatnonzero(valid_moves)
+            best_action = valid_actions[np.argmax(action_visits[valid_actions])]
             probs = np.zeros_like(action_visits)
             probs[best_action] = 1.0
             return probs, best_action

@@ -1,5 +1,7 @@
+import argparse
 import os
 import random
+import re
 import numpy as np
 import torch
 import torch.nn as nn
@@ -13,14 +15,44 @@ from mcts.mcts import MCTS
 
 class AlphaZeroTrainer:
     """AlphaZero 스타일의 자가 대국 및 학습을 총괄하는 트레이너 클래스"""
-    def __init__(self, board_size=9, num_channels=64, num_res_blocks=4, lr=0.001):
+    def __init__(
+        self, board_size=9, num_channels=64, num_res_blocks=4, lr=0.001, checkpoint_path=None
+    ):
         self.board_size = board_size
+        self.num_channels = num_channels
+        self.num_res_blocks = num_res_blocks
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         print(f"사용 중인 학습 장치(Device): {self.device}")
 
         # 신경망 및 옵티마이저 초기화
         self.model = GoNet(board_size=board_size, num_channels=num_channels, num_res_blocks=num_res_blocks).to(self.device)
         self.optimizer = optim.Adam(self.model.parameters(), lr=lr, weight_decay=1e-4)
+        self.start_iteration = 0
+        if checkpoint_path:
+            checkpoint = torch.load(
+                checkpoint_path, map_location=self.device, weights_only=True
+            )
+            if isinstance(checkpoint, dict) and "model_state_dict" in checkpoint:
+                model_state = checkpoint["model_state_dict"]
+                if "optimizer_state_dict" in checkpoint:
+                    self.optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
+                self.start_iteration = int(checkpoint.get("iteration", 0))
+            elif isinstance(checkpoint, dict) and "state_dict" in checkpoint:
+                model_state = checkpoint["state_dict"]
+                self.start_iteration = int(checkpoint.get("iteration", 0))
+            else:
+                # 기존에 저장한 순수 state_dict 체크포인트도 그대로 불러옵니다.
+                model_state = checkpoint
+
+            self.model.load_state_dict(model_state)
+            if self.start_iteration == 0:
+                match = re.search(r"go_net_iter_(\d+)\.pth$", os.path.basename(checkpoint_path))
+                if match:
+                    self.start_iteration = int(match.group(1))
+            print(
+                f"사전 학습 체크포인트 로드: {checkpoint_path} "
+                f"(시작 iteration: {self.start_iteration})"
+            )
 
         # 손실 함수 정의 (Policy: CrossEntropy, Value: MSE)
         self.policy_loss_fn = nn.CrossEntropyLoss()
@@ -64,6 +96,8 @@ class AlphaZeroTrainer:
         """리플레이 버퍼에서 무작위 미니배치를 지정된 횟수만큼 학습합니다."""
         if not self.memory:
             return None
+        if batch_size <= 0 or steps <= 0:
+            raise ValueError("batch_size와 steps는 1 이상이어야 합니다.")
 
         self.model.train()
 
@@ -101,14 +135,87 @@ class AlphaZeroTrainer:
 
         return float(np.mean(batch_losses))
 
+    def save_checkpoint(self, iteration, checkpoint_dir="checkpoint"):
+        """모델, optimizer 상태와 iteration을 저장합니다."""
+        os.makedirs(checkpoint_dir, exist_ok=True)
+        checkpoint = {
+            "model_state_dict": self.model.state_dict(),
+            "optimizer_state_dict": self.optimizer.state_dict(),
+            "iteration": iteration,
+            "board_size": self.board_size,
+            "num_channels": self.num_channels,
+            "num_res_blocks": self.num_res_blocks,
+        }
+        paths = [
+            os.path.join(checkpoint_dir, f"go_net_iter_{iteration}.pth"),
+            os.path.join(checkpoint_dir, "latest.pth"),
+        ]
+        for path in paths:
+            temporary_path = path + ".tmp"
+            torch.save(checkpoint, temporary_path)
+            os.replace(temporary_path, path)
+        print(f"체크포인트 저장됨: {paths[0]} (latest.pth 갱신)")
+
+    def evaluate_vs_random(self, games=10, num_simulations=25):
+        """색을 번갈아 가며 무작위 봇과 대국하고 점수 기준 승률을 반환합니다."""
+        if games <= 0:
+            raise ValueError("games는 1 이상이어야 합니다.")
+
+        self.model.eval()
+        mcts = MCTS(self.model, c_puct=1.414, num_simulations=num_simulations)
+        wins = losses = draws = 0
+
+        for game_index in range(games):
+            env = GoEnv(board_size=self.board_size)
+            ai_player = 1 if game_index % 2 == 0 else -1
+
+            while not env.done:
+                if env.current_player == ai_player:
+                    _, action = mcts.get_action_prob(env, temperature=0)
+                else:
+                    valid_moves = env.get_valid_moves()
+                    valid_actions = np.flatnonzero(valid_moves)
+                    action = int(np.random.choice(valid_actions))
+                _, _, _, _ = env.step(action)
+
+            if env.winner == ai_player:
+                wins += 1
+            elif env.winner == -ai_player:
+                losses += 1
+            else:
+                draws += 1
+
+        win_rate = wins / games
+        score_rate = (wins + 0.5 * draws) / games
+        return {
+            "games": games,
+            "wins": wins,
+            "losses": losses,
+            "draws": draws,
+            "win_rate": win_rate,
+            "score_rate": score_rate,
+        }
+
     def run_training_loop(
-        self, num_iterations=100, games_per_iteration=5, num_simulations=50, training_steps=20
+        self,
+        num_iterations=100,
+        games_per_iteration=5,
+        num_simulations=50,
+        training_steps=20,
+        checkpoint_every=5,
+        evaluation_every=5,
+        evaluation_games=10,
+        evaluation_simulations=25,
     ):
         """전체 학습 루프 실행 함수"""
         os.makedirs("checkpoint", exist_ok=True)
 
-        for iteration in tqdm(range(1, num_iterations + 1)):
-            print(f"\n--- [Iteration {iteration} / {num_iterations}] 자가 대국 데이터 수집 중 ---")
+        if checkpoint_every <= 0 or evaluation_every <= 0:
+            raise ValueError("checkpoint_every와 evaluation_every는 1 이상이어야 합니다.")
+
+        final_iteration = self.start_iteration + num_iterations
+        for iteration in tqdm(range(self.start_iteration + 1, final_iteration + 1)):
+            print(f"\n--- [Iteration {iteration} / {final_iteration}] 자가 대국 데이터 수집 중 ---")
             
             self.model.eval() # 자가 대국 시에는 평가 모드
             iteration_data = []
@@ -128,20 +235,59 @@ class AlphaZeroTrainer:
             else:
                 print(f"  > 학습 완료! Loss: {loss:.4f}")
 
-            # 모델 가중치 주기적 저장
-            if iteration % 5 == 0 or iteration == num_iterations:
-                ckpt_path = f"checkpoint/go_net_iter_{iteration}.pth"
-                torch.save(self.model.state_dict(), ckpt_path)
-                print(f"체크포인트 저장됨: {ckpt_path}")
+            # 모델과 optimizer 상태를 주기적으로 저장합니다.
+            if iteration % checkpoint_every == 0 or iteration == final_iteration:
+                self.save_checkpoint(iteration)
+
+            # 평가 색을 교대로 두어 흑/백 선후수 편향을 줄입니다.
+            if iteration % evaluation_every == 0 or iteration == final_iteration:
+                result = self.evaluate_vs_random(
+                    games=evaluation_games,
+                    num_simulations=evaluation_simulations,
+                )
+                print(
+                    "무작위 봇 평가: "
+                    f"{result['wins']}승 {result['losses']}패 {result['draws']}무 / "
+                    f"승률 {result['win_rate']:.1%}, "
+                    f"무승부 포함 점수율 {result['score_rate']:.1%}"
+                )
+
+        self.start_iteration = final_iteration
 
 
 if __name__ == "__main__":
-    # 트레이너 생성 및 학습 시작 (테스트를 위해 적은 횟수로 설정)
-    trainer = AlphaZeroTrainer(board_size=9, num_channels=32, num_res_blocks=2, lr=0.001)
-    
-    print("9x9 바둑 알파제로 강화학습 루프를 시작합니다!")
+    default_checkpoint = None
+    if os.path.exists("checkpoint/latest.pth"):
+        default_checkpoint = "checkpoint/latest.pth"
+    elif os.path.exists("checkpoint/go_net_iter_10.pth"):
+        default_checkpoint = "checkpoint/go_net_iter_10.pth"
+
+    parser = argparse.ArgumentParser(description="9x9 바둑 AlphaZero 학습")
+    parser.add_argument(
+        "--checkpoint",
+        default=default_checkpoint,
+        help="불러올 체크포인트 경로 (기본값: latest 또는 기존 iter_10)",
+    )
+    parser.add_argument("--iterations", type=int, default=10)
+    parser.add_argument("--games-per-iteration", type=int, default=5)
+    parser.add_argument("--simulations", type=int, default=50)
+    parser.add_argument("--training-steps", type=int, default=20)
+    parser.add_argument("--evaluation-games", type=int, default=10)
+    args = parser.parse_args()
+
+    trainer = AlphaZeroTrainer(
+        board_size=9,
+        num_channels=32,
+        num_res_blocks=2,
+        lr=0.001,
+        checkpoint_path=args.checkpoint,
+    )
+
+    print("9x9 바둑 AlphaZero 학습을 시작합니다.")
     trainer.run_training_loop(
-        num_iterations=10,          # 전체 이터레이션 횟수
-        games_per_iteration=5,      # 이터레이션당 자가 대국 수
-        num_simulations=100          # MCTS 시뮬레이션 횟수 (성능을 높이려면 100~200 이상으로 조절)
+        num_iterations=args.iterations,
+        games_per_iteration=args.games_per_iteration,
+        num_simulations=args.simulations,
+        training_steps=args.training_steps,
+        evaluation_games=args.evaluation_games,
     )
