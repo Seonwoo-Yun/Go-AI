@@ -5,6 +5,7 @@ import torch
 import torch.nn as nn
 import torch.optim as optim
 from collections import deque
+from tqdm import tqdm
 
 from env.go_env import GoEnv
 from model.network import GoNet
@@ -59,45 +60,54 @@ class AlphaZeroTrainer:
 
         return training_data
 
-    def train_network(self, batch_size=64, epochs=4):
-        """리플레이 버퍼에 쌓인 데이터로 신경망 가중치를 업데이트합니다."""
-        if len(self.memory) < batch_size:
-            return
+    def train_network(self, batch_size=64, steps=20):
+        """리플레이 버퍼에서 무작위 미니배치를 지정된 횟수만큼 학습합니다."""
+        if not self.memory:
+            return None
 
         self.model.train()
 
-        for _ in range(epochs):
-            batch = random.sample(self.memory, batch_size)
-                    
-            states, target_policies, target_values = zip(*batch)
-            
-            states_t = torch.FloatTensor(np.array(states)).to(self.device)
-            target_policies_t = torch.FloatTensor(np.array(target_policies)).to(self.device)
-            target_values_t = torch.FloatTensor(np.array(target_values)).unsqueeze(1).to(self.device)
-            # 신경망 순전파
-            out_policies, out_values = self.model(states_t)
+        # 버퍼 데이터를 한 번만 텐서로 변환한 뒤, 각 업데이트마다 무작위 인덱스를 뽑습니다.
+        states, target_policies, target_values = zip(*self.memory)
+        states_t = torch.as_tensor(np.asarray(states), dtype=torch.float32, device=self.device)
+        target_policies_t = torch.as_tensor(
+            np.asarray(target_policies), dtype=torch.float32, device=self.device
+        )
+        target_values_t = torch.as_tensor(
+            np.asarray(target_values), dtype=torch.float32, device=self.device
+        ).unsqueeze(1)
 
-            # 손실 계산 (Policy Loss + Value Loss)
-            # CrossEntropyLoss는 target으로 클래스 인덱스를 받으므로 확률 분포를 로그 변환하거나 맞춤 손실 사용
+        sample_count = states_t.size(0)
+        actual_batch_size = min(batch_size, sample_count)
+        batch_losses = []
+
+        for _ in range(steps):
+            sampled_indices = random.sample(range(sample_count), actual_batch_size)
+            batch_indices = torch.as_tensor(sampled_indices, dtype=torch.long, device=self.device)
+            batch_states = states_t.index_select(0, batch_indices)
+            batch_policies = target_policies_t.index_select(0, batch_indices)
+            batch_values = target_values_t.index_select(0, batch_indices)
+
+            out_policies, out_values = self.model(batch_states)
             p_log_softmax = torch.log_softmax(out_policies, dim=1)
-            policy_loss = -torch.sum(target_policies_t * p_log_softmax) / states_t.size(0)
-            
-            value_loss = self.value_loss_fn(out_values, target_values_t)
-            
+            policy_loss = -torch.sum(batch_policies * p_log_softmax) / batch_states.size(0)
+            value_loss = self.value_loss_fn(out_values, batch_values)
             total_loss = policy_loss + value_loss
 
-            # 역전파 및 최적화
             self.optimizer.zero_grad()
             total_loss.backward()
             self.optimizer.step()
+            batch_losses.append(total_loss.detach().item())
 
-        return total_loss.item()
+        return float(np.mean(batch_losses))
 
-    def run_training_loop(self, num_iterations=100, games_per_iteration=5, num_simulations=50):
+    def run_training_loop(
+        self, num_iterations=100, games_per_iteration=5, num_simulations=50, training_steps=20
+    ):
         """전체 학습 루프 실행 함수"""
         os.makedirs("checkpoint", exist_ok=True)
 
-        for iteration in range(1, num_iterations + 1):
+        for iteration in tqdm(range(1, num_iterations + 1)):
             print(f"\n--- [Iteration {iteration} / {num_iterations}] 자가 대국 데이터 수집 중 ---")
             
             self.model.eval() # 자가 대국 시에는 평가 모드
@@ -112,8 +122,11 @@ class AlphaZeroTrainer:
             self.memory.extend(iteration_data)
 
             print(f"--- 신경망 학습 시작 (버퍼 크기: {len(self.memory)}개) ---")
-            loss = self.train_network(batch_size=64, epochs=5)
-            print(f"  > 학습 완료! Loss: {loss:.4f}")
+            loss = self.train_network(batch_size=64, steps=training_steps)
+            if loss is None:
+                print("  > 학습 건너뜀: 리플레이 버퍼가 비어 있습니다.")
+            else:
+                print(f"  > 학습 완료! Loss: {loss:.4f}")
 
             # 모델 가중치 주기적 저장
             if iteration % 5 == 0 or iteration == num_iterations:
