@@ -65,15 +65,15 @@ class AlphaZeroTrainer:
             return
 
         self.model.train()
-        batch = random.sample(self.memory, batch_size)
-        
-        states, target_policies, target_values = zip(*batch)
-
-        states_t = torch.FloatTensor(np.array(states)).to(self.device)
-        target_policies_t = torch.FloatTensor(np.array(target_policies)).to(self.device)
-        target_values_t = torch.FloatTensor(np.array(target_values)).unsqueeze(1).to(self.device)
 
         for _ in range(epochs):
+            batch = random.sample(self.memory, batch_size)
+                    
+            states, target_policies, target_values = zip(*batch)
+            
+            states_t = torch.FloatTensor(np.array(states)).to(self.device)
+            target_policies_t = torch.FloatTensor(np.array(target_policies)).to(self.device)
+            target_values_t = torch.FloatTensor(np.array(target_values)).unsqueeze(1).to(self.device)
             # 신경망 순전파
             out_policies, out_values = self.model(states_t)
 
