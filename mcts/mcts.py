@@ -1,11 +1,7 @@
-import sys
-#sys.path.append('C:\\Users\\yunse\\Desktop\\reinforce')
 import math
 import numpy as np
 import torch
 import torch.nn.functional as F
-from env.go_env import GoEnv
-from model.network import GoNet
 
 class Node:
     """MCTS 탐색 트리의 각 노드(국면)를 정의하는 클래스"""
@@ -200,17 +196,3 @@ class MCTS:
         return probs, action
 
 
-# ==========================================
-# MCTS 동작 검증 테스트 코드
-# ==========================================
-if __name__ == "__main__":
-    env = GoEnv()
-    model = GoNet(board_size=9, num_channels=32, num_res_blocks=2) # 테스트용 경량 모델
-    model.eval()
-
-    mcts = MCTS(model, num_simulations=10) # 테스트를 위해 시뮬레이션 횟수를 적게 설정
-    
-    print("MCTS 탐색 테스트 시작...")
-    probs, action = mcts.get_action_prob(env, temperature=1.0)
-    print(f"선택된 행동 인덱스: {action} (좌표: {divmod(action, 9) if action < 81 else 'Pass'})")
-    print("MCTS 모듈 구축 완료!")

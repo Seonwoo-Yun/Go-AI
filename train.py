@@ -32,19 +32,10 @@ class AlphaZeroTrainer:
             checkpoint = torch.load(
                 checkpoint_path, map_location=self.device, weights_only=True
             )
-            if isinstance(checkpoint, dict) and "model_state_dict" in checkpoint:
-                model_state = checkpoint["model_state_dict"]
-                if "optimizer_state_dict" in checkpoint:
-                    self.optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
-                self.start_iteration = int(checkpoint.get("iteration", 0))
-            elif isinstance(checkpoint, dict) and "state_dict" in checkpoint:
-                model_state = checkpoint["state_dict"]
-                self.start_iteration = int(checkpoint.get("iteration", 0))
-            else:
-                # 기존에 저장한 순수 state_dict 체크포인트도 그대로 불러옵니다.
-                model_state = checkpoint
+            
+            self.optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
+            self.model.load_state_dict(checkpoint['model_state_dict'])
 
-            self.model.load_state_dict(model_state)
             if self.start_iteration == 0:
                 match = re.search(r"go_net_iter_(\d+)\.pth$", os.path.basename(checkpoint_path))
                 if match:
@@ -177,7 +168,8 @@ class AlphaZeroTrainer:
                     valid_actions = np.flatnonzero(valid_moves)
                     action = int(np.random.choice(valid_actions))
                 _, _, _, _ = env.step(action)
-
+            print(env.render())
+            print(env.winner)
             if env.winner == ai_player:
                 wins += 1
             elif env.winner == -ai_player:
@@ -202,17 +194,10 @@ class AlphaZeroTrainer:
         games_per_iteration=5,
         num_simulations=50,
         training_steps=20,
-        checkpoint_every=5,
-        evaluation_every=5,
-        evaluation_games=10,
-        evaluation_simulations=25,
+        checkpoint_every=5
     ):
         """전체 학습 루프 실행 함수"""
         os.makedirs("checkpoint", exist_ok=True)
-
-        if checkpoint_every <= 0 or evaluation_every <= 0:
-            raise ValueError("checkpoint_every와 evaluation_every는 1 이상이어야 합니다.")
-
         final_iteration = self.start_iteration + num_iterations
         for iteration in tqdm(range(self.start_iteration + 1, final_iteration + 1)):
             print(f"\n--- [Iteration {iteration} / {final_iteration}] 자가 대국 데이터 수집 중 ---")
@@ -239,18 +224,6 @@ class AlphaZeroTrainer:
             if iteration % checkpoint_every == 0 or iteration == final_iteration:
                 self.save_checkpoint(iteration)
 
-            # 평가 색을 교대로 두어 흑/백 선후수 편향을 줄입니다.
-            if iteration % evaluation_every == 0 or iteration == final_iteration:
-                result = self.evaluate_vs_random(
-                    games=evaluation_games,
-                    num_simulations=evaluation_simulations,
-                )
-                print(
-                    "무작위 봇 평가: "
-                    f"{result['wins']}승 {result['losses']}패 {result['draws']}무 / "
-                    f"승률 {result['win_rate']:.1%}, "
-                    f"무승부 포함 점수율 {result['score_rate']:.1%}"
-                )
 
         self.start_iteration = final_iteration
 
@@ -259,20 +232,17 @@ if __name__ == "__main__":
     default_checkpoint = None
     if os.path.exists("checkpoint/latest.pth"):
         default_checkpoint = "checkpoint/latest.pth"
-    elif os.path.exists("checkpoint/go_net_iter_10.pth"):
-        default_checkpoint = "checkpoint/go_net_iter_10.pth"
 
     parser = argparse.ArgumentParser(description="9x9 바둑 AlphaZero 학습")
     parser.add_argument(
         "--checkpoint",
         default=default_checkpoint,
-        help="불러올 체크포인트 경로 (기본값: latest 또는 기존 iter_10)",
+        help="불러올 체크포인트 경로 (기본값: latest)",
     )
-    parser.add_argument("--iterations", type=int, default=10)
+    parser.add_argument("--iterations", type=int, default=30)
     parser.add_argument("--games-per-iteration", type=int, default=5)
-    parser.add_argument("--simulations", type=int, default=50)
-    parser.add_argument("--training-steps", type=int, default=20)
-    parser.add_argument("--evaluation-games", type=int, default=10)
+    parser.add_argument("--simulations", type=int, default=120)
+    parser.add_argument("--training-steps", type=int, default=16)
     args = parser.parse_args()
 
     trainer = AlphaZeroTrainer(
@@ -288,6 +258,5 @@ if __name__ == "__main__":
         num_iterations=args.iterations,
         games_per_iteration=args.games_per_iteration,
         num_simulations=args.simulations,
-        training_steps=args.training_steps,
-        evaluation_games=args.evaluation_games,
+        training_steps=args.training_steps
     )

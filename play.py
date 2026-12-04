@@ -6,7 +6,7 @@ from env.go_env import GoEnv
 from model.network import GoNet
 from mcts.mcts import MCTS
 
-def play_game(checkpoint_path="checkpoint/go_net_iter_10.pth", num_simulations=100):
+def play_game(checkpoint_path="checkpoint/latest.pth", num_simulations=100):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"사용 중인 장치: {device}")
 
@@ -17,14 +17,7 @@ def play_game(checkpoint_path="checkpoint/go_net_iter_10.pth", num_simulations=1
     # 학습된 가중치 불러오기
     if os.path.exists(checkpoint_path):
         checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=True)
-        if isinstance(checkpoint, dict) and "model_state_dict" in checkpoint:
-            model_state = checkpoint["model_state_dict"]
-        elif isinstance(checkpoint, dict) and "state_dict" in checkpoint:
-            model_state = checkpoint["state_dict"]
-        else:
-            # 기존의 순수 state_dict 체크포인트도 지원합니다.
-            model_state = checkpoint
-        model.load_state_dict(model_state)
+        model.load_state_dict(checkpoint['model_state_dict'])
         print(f"체크포인트 로드 성공: {checkpoint_path}")
     else:
         print(f"경고: 체크포인트 파일({checkpoint_path})을 찾을 수 없습니다. 랜덤 가중치로 진행합니다.")
@@ -100,4 +93,4 @@ def play_game(checkpoint_path="checkpoint/go_net_iter_10.pth", num_simulations=1
 
 if __name__ == "__main__":
     # 학습시킨 최종 체크포인트 파일 경로 지정
-    play_game(checkpoint_path="checkpoint/go_net_iter_10.pth", num_simulations=150)
+    play_game(checkpoint_path="checkpoint/latest.pth", num_simulations=150)
