@@ -71,10 +71,8 @@ class MCTS:
         valid_moves = env.get_valid_moves()
         policy = policy * valid_moves  # 유효하지 않은 수는 확률 0으로 마스킹
         sum_policy = np.sum(policy)
-        if sum_policy > 0:
-            policy /= sum_policy       # 정규화
-        else:
-            policy = valid_moves.astype(np.float32) / np.sum(valid_moves) # 예외 처리 (모두 0일 경우 균등 분할)
+        policy /= sum_policy       # 정규화
+        
 
         # 루트 노드 자식들 생성
         for action in range(env.action_size):
@@ -103,10 +101,8 @@ class MCTS:
                 valid_moves = sim_env.get_valid_moves()
                 policy = policy * valid_moves
                 sum_policy = np.sum(policy)
-                if sum_policy > 0:
-                    policy /= sum_policy
-                else:
-                    policy = valid_moves.astype(np.float32) / np.sum(valid_moves)
+                policy /= sum_policy
+                
 
                 # 새로 도달한 리프 노드에 자식 확장
                 for action in range(sim_env.action_size):
@@ -114,7 +110,7 @@ class MCTS:
                         node.children[action] = Node(prior=policy[action], parent=node)
             else:
                 # 게임이 끝났다면 가상 환경의 승패 결과 반영 (현재 플레이어 관점 보상)
-                value = float(sim_env.winner * sim_env.current_player)
+                value = -float(sim_env.winner * sim_env.current_player)
 
             # --- [Step C: Backpropagation (역전파)] ---
             # 탐색 경로를 거슬러 올라가며 방문 횟수(N)와 가치 합산(W) 업데이트

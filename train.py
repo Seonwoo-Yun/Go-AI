@@ -239,9 +239,9 @@ if __name__ == "__main__":
         default=default_checkpoint,
         help="불러올 체크포인트 경로 (기본값: latest)",
     )
-    parser.add_argument("--iterations", type=int, default=30)
-    parser.add_argument("--games-per-iteration", type=int, default=5)
-    parser.add_argument("--simulations", type=int, default=120)
+    parser.add_argument("--iterations", type=int, default=100)
+    parser.add_argument("--games-per-iteration", type=int, default=10)
+    parser.add_argument("--simulations", type=int, default=60)
     parser.add_argument("--training-steps", type=int, default=16)
     args = parser.parse_args()
 
@@ -252,7 +252,6 @@ if __name__ == "__main__":
         lr=0.001,
         checkpoint_path=args.checkpoint,
     )
-
     print("9x9 바둑 AlphaZero 학습을 시작합니다.")
     trainer.run_training_loop(
         num_iterations=args.iterations,
