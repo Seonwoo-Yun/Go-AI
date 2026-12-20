@@ -28,6 +28,8 @@ class GoEnv:
         self.step_count = 0
         self.done = False
         self.winner = 0               # 1: 흑승, -1: 백승, 0: 무승부/진행중
+        self.black_score = 0.0
+        self.white_score = 0.0
         return self.get_encoded_state()
 
     def clone(self):
@@ -40,6 +42,8 @@ class GoEnv:
         env.step_count = self.step_count
         env.done = self.done
         env.winner = self.winner
+        env.black_score = self.black_score
+        env.white_score = self.white_score
         return env
 
     def _get_neighbors(self, r, c):
@@ -102,8 +106,6 @@ class GoEnv:
                 opp_group, opp_liberties = self._get_group_and_liberties(temp_board, nr, nc)
                 if len(opp_liberties) == 0:
                     captured_any = True
-                    for gr, gc in opp_group:
-                        temp_board[gr, gc] = 0
 
         # 상대 돌을 따내지 못했는데 내 돌 그룹의 활로가 0이라면 자충수(불법수)
         if not captured_any:
@@ -124,8 +126,11 @@ class GoEnv:
                 if self._is_valid_place(r, c, self.current_player):
                     valid_moves[r * self.board_size + c] = 1
         
-        # 패스(Pass)는 항상 유효한 행동으로 허용
-        valid_moves[self.pass_action] = 1
+        # 첫 10수 동안은 착수 가능한 점이 남아 있으면 패스를 막는다.
+        # 다만 합법 착수가 전혀 없으면 게임이 진행될 수 있도록 패스를 허용한다.
+        valid_moves[self.pass_action] = int(
+            self.step_count >= 10 or not np.any(valid_moves[:self.pass_action])
+        )
         return valid_moves
 
     def step(self, action):
@@ -145,6 +150,8 @@ class GoEnv:
 
         # 1. 패스(Pass) 처리
         if action == self.pass_action:
+            if not self.get_valid_moves()[self.pass_action]:
+                raise ValueError("첫 10수 동안 합법 착수가 남아 있으면 패스할 수 없습니다.")
             self.consecutive_passes += 1
             self.ko_point = None
         else:
@@ -187,7 +194,13 @@ class GoEnv:
             # 방금 수를 둔 플레이어 관점에서의 보상
             reward = float(self.winner * self.current_player)
             self.current_player = opponent
-            return self.get_encoded_state(), reward, True, {"winner": self.winner}
+            margin = self.black_score - self.white_score
+            return self.get_encoded_state(), reward, True, {
+                "winner": self.winner,
+                "black_score": self.black_score,
+                "white_score": self.white_score,
+                "score_difference": margin,
+            }
 
         # 턴 교대
         self.current_player = opponent
@@ -227,6 +240,9 @@ class GoEnv:
                     elif borders == {-1}:
                         white_score += len(territory)
 
+        self.black_score = float(black_score)
+        self.white_score = float(white_score)
+
         if black_score > white_score:
             return 1
         elif white_score > black_score:
@@ -244,8 +260,7 @@ class GoEnv:
         state = np.zeros((3, self.board_size, self.board_size), dtype=np.float32)
         state[0] = (self.board == self.current_player).astype(np.float32)
         state[1] = (self.board == -self.current_player).astype(np.float32)
-        if self.current_player == 1:
-            state[2] = 1.0
+        state[2].fill(1.0 if self.current_player == 1 else 0.0)
         return state
 
     def render(self):
@@ -260,23 +275,4 @@ class GoEnv:
         print(f"수순: {self.step_count} | 다음 차례: {turn_str} | 패 금지점: {self.ko_point}\n")
 
 
-# ==========================================
-# 간단한 랜덤 대국 동작 검증 테스트 코드
-# ==========================================
-if __name__ == "__main__":
-    env = GoEnv()
-    state = env.reset()
-    
-    while not env.done:
-        valid_moves = env.get_valid_moves()
-        # 초반에 의미 없는 Pass를 너무 일찍 하지 않도록 가중치 조정 (테스트용)
-        probs = valid_moves.astype(np.float64)
-        if np.sum(probs[:-1]) > 0:
-            probs[-1] *= 0.05  # 착수 가능한 곳이 있으면 패스 확률을 낮춤
-        probs /= np.sum(probs)
-        
-        action = np.random.choice(env.action_size, p=probs)
-        state, reward, done, info = env.step(action)
 
-    env.render()
-    print("게임 종료! 결과:", info)

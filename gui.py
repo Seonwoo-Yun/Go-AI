@@ -225,6 +225,14 @@ class GoGUI:
                 result = "사람이 이겼습니다."
             else:
                 result = "AI가 이겼습니다."
+            black_score = info.get("black_score", self.env.black_score)
+            white_score = info.get("white_score", self.env.white_score)
+            margin = info.get("score_difference", black_score - white_score)
+            leader = "흑" if margin > 0 else "백" if margin < 0 else "동점"
+            result += (
+                f"\n최종 점수: 흑 {black_score:.1f} - 백 {white_score:.1f}"
+                f"\n점수 차: {abs(margin):.1f}점 ({leader})"
+            )
             self.status_var.set(result)
             return
 
@@ -255,7 +263,7 @@ class GoGUI:
 
         def worker():
             try:
-                _, action = mcts.get_action_prob(env_snapshot, temperature=0)
+                _, action = mcts.get_action_prob(env_snapshot, temperature=1.0)
                 self.events.put((generation, "action", action))
             except Exception as exc:  # 전달해 UI 스레드에서 표시
                 self.events.put((generation, "error", str(exc)))

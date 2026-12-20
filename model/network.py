@@ -71,20 +71,3 @@ class GoNet(nn.Module):
         return policy_logits, value
 
 
-# ==========================================
-# 신경망 모델 동작 검증 테스트 코드
-# ==========================================
-if __name__ == "__main__":
-    # 뱃지 크기 1, 채널 3, 9x9 보드 가상 상태 생성
-    dummy_state = torch.randn(1, 3, 9, 9)
-    
-    model = GoNet(board_size=9, num_channels=64, num_res_blocks=4)
-    model.eval()
-    
-    with torch.no_grad():
-        policy_logits, value = model(dummy_state)
-        
-    print(f"모델 생성 및 순전파 테스트 완료!")
-    print(f"정책(Policy) 출력 크기: {policy_logits.shape} (기대값: torch.Size([1, 82]))")
-    print(f"가치(Value) 출력 크기: {value.shape} (기대값: torch.Size([1, 1]))")
-    print(f"현재 국면 예측 승률 값: {value.item():.4f}")

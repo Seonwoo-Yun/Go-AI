@@ -8,6 +8,7 @@ import torch.nn as nn
 import torch.optim as optim
 from collections import deque
 from tqdm import tqdm
+import matplotlib.pyplot as plt
 
 from env.go_env import GoEnv
 from model.network import GoNet
@@ -16,7 +17,7 @@ from mcts.mcts import MCTS
 class AlphaZeroTrainer:
     """AlphaZero 스타일의 자가 대국 및 학습을 총괄하는 트레이너 클래스"""
     def __init__(
-        self, board_size=9, num_channels=64, num_res_blocks=4, lr=0.001, checkpoint_path=None
+        self, board_size=9, num_channels=32, num_res_blocks=2, lr=0.001, checkpoint_path=None
     ):
         self.board_size = board_size
         self.num_channels = num_channels
@@ -28,6 +29,8 @@ class AlphaZeroTrainer:
         self.model = GoNet(board_size=board_size, num_channels=num_channels, num_res_blocks=num_res_blocks).to(self.device)
         self.optimizer = optim.Adam(self.model.parameters(), lr=lr, weight_decay=1e-4)
         self.start_iteration = 0
+        self.losses=[]
+
         if checkpoint_path:
             checkpoint = torch.load(
                 checkpoint_path, map_location=self.device, weights_only=True
@@ -35,7 +38,7 @@ class AlphaZeroTrainer:
             
             self.optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
             self.model.load_state_dict(checkpoint['model_state_dict'])
-
+            self.losses=checkpoint['losses']
             if self.start_iteration == 0:
                 match = re.search(r"go_net_iter_(\d+)\.pth$", os.path.basename(checkpoint_path))
                 if match:
@@ -55,14 +58,21 @@ class AlphaZeroTrainer:
     def execute_self_play(self, num_simulations=50):
         """한 판의 자가 대국을 진행하고, (상태, MCTS 정책 확률, 최종 승패 보상) 데이터를 수집합니다."""
         env = GoEnv(board_size=self.board_size)
-        mcts = MCTS(self.model, c_puct=1.414, num_simulations=num_simulations)
+        mcts = MCTS(
+            self.model,
+            c_puct=1.414,
+            num_simulations=num_simulations,
+            add_root_noise=True,
+            dirichlet_alpha=0.3,
+            noise_fraction=0.25,
+        )
         
         game_history = []  # [(state, policy_probs, current_player), ...]
 
         while not env.done:
             # 초반 30수까지는 temperature=1.0을 주어 다양한 수 탐색(Exploration) 유도
             # 이후에는 temperature=0으로 수렴하여 가장 확실한 수 선택
-            temperature = 1.0 if env.step_count < 30 else 0.1
+            temperature = 1.0 #if env.step_count < 50 else 0.3
             
             policy_probs, action = mcts.get_action_prob(env, temperature=temperature)
             
@@ -113,6 +123,12 @@ class AlphaZeroTrainer:
             batch_policies = target_policies_t.index_select(0, batch_indices)
             batch_values = target_values_t.index_select(0, batch_indices)
 
+            # Go 규칙은 보드의 회전/반사에 대해 동일하다. 같은 기보를
+            # 8개 대칭 중 임의의 하나로 바꿔 좌표 고착을 줄인다.
+            batch_states, batch_policies = self._augment_dihedral(
+                batch_states, batch_policies
+            )
+
             out_policies, out_values = self.model(batch_states)
             p_log_softmax = torch.log_softmax(out_policies, dim=1)
             policy_loss = -torch.sum(batch_policies * p_log_softmax) / batch_states.size(0)
@@ -126,7 +142,29 @@ class AlphaZeroTrainer:
 
         return float(np.mean(batch_losses))
 
-    def save_checkpoint(self, iteration, checkpoint_dir="checkpoint"):
+    def _augment_dihedral(self, states, policies):
+        """상태와 9x9 착수 정책을 같은 회전/반사 변환으로 증강한다."""
+        batch_size = states.size(0)
+        rotations = torch.randint(0, 4, (batch_size,), device=states.device)
+        reflect = torch.randint(0, 2, (batch_size,), device=states.device, dtype=torch.bool)
+        augmented_states = torch.empty_like(states)
+        augmented_policies = torch.empty_like(policies)
+        board_actions = self.board_size * self.board_size
+
+        for i in range(batch_size):
+            state = torch.rot90(states[i], int(rotations[i].item()), dims=(-2, -1))
+            policy = policies[i, :board_actions].view(self.board_size, self.board_size)
+            policy = torch.rot90(policy, int(rotations[i].item()), dims=(-2, -1))
+            if reflect[i]:
+                state = torch.flip(state, dims=(-1,))
+                policy = torch.flip(policy, dims=(-1,))
+            augmented_states[i] = state
+            augmented_policies[i, :board_actions] = policy.reshape(-1)
+            augmented_policies[i, board_actions] = policies[i, board_actions]
+
+        return augmented_states, augmented_policies
+
+    def save_checkpoint(self, iteration,losses, checkpoint_dir="checkpoint"):
         """모델, optimizer 상태와 iteration을 저장합니다."""
         os.makedirs(checkpoint_dir, exist_ok=True)
         checkpoint = {
@@ -136,6 +174,7 @@ class AlphaZeroTrainer:
             "board_size": self.board_size,
             "num_channels": self.num_channels,
             "num_res_blocks": self.num_res_blocks,
+            "losses":losses
         }
         paths = [
             os.path.join(checkpoint_dir, f"go_net_iter_{iteration}.pth"),
@@ -214,15 +253,16 @@ class AlphaZeroTrainer:
             self.memory.extend(iteration_data)
 
             print(f"--- 신경망 학습 시작 (버퍼 크기: {len(self.memory)}개) ---")
-            loss = self.train_network(batch_size=64, steps=training_steps)
+            loss = self.train_network(batch_size=32, steps=training_steps)
             if loss is None:
                 print("  > 학습 건너뜀: 리플레이 버퍼가 비어 있습니다.")
             else:
+                self.losses.append(loss)
                 print(f"  > 학습 완료! Loss: {loss:.4f}")
 
             # 모델과 optimizer 상태를 주기적으로 저장합니다.
             if iteration % checkpoint_every == 0 or iteration == final_iteration:
-                self.save_checkpoint(iteration)
+                self.save_checkpoint(iteration,self.losses)
 
 
         self.start_iteration = final_iteration
@@ -239,18 +279,17 @@ if __name__ == "__main__":
         default=default_checkpoint,
         help="불러올 체크포인트 경로 (기본값: latest)",
     )
-    parser.add_argument("--iterations", type=int, default=100)
-    parser.add_argument("--games-per-iteration", type=int, default=10)
-    parser.add_argument("--simulations", type=int, default=60)
-    parser.add_argument("--training-steps", type=int, default=16)
+    parser.add_argument("--iterations", type=int, default=15)
+    parser.add_argument("--games-per-iteration", type=int, default=15)
+    parser.add_argument("--simulations", type=int, default=100)
+    parser.add_argument("--training-steps", type=int, default=8)
     args = parser.parse_args()
-
     trainer = AlphaZeroTrainer(
         board_size=9,
         num_channels=32,
         num_res_blocks=2,
         lr=0.001,
-        checkpoint_path=args.checkpoint,
+        checkpoint_path=args.checkpoint
     )
     print("9x9 바둑 AlphaZero 학습을 시작합니다.")
     trainer.run_training_loop(
@@ -259,3 +298,9 @@ if __name__ == "__main__":
         num_simulations=args.simulations,
         training_steps=args.training_steps
     )
+    y=np.array(trainer.losses)
+    x=np.arange(len(y))
+    plt.plot(x,y)
+    plt.xlabel('iterations')
+    plt.ylabel('loss')
+    plt.show()

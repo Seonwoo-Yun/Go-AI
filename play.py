@@ -89,6 +89,16 @@ def play_game(checkpoint_path="checkpoint/latest.pth", num_simulations=100):
         print("결과: 백(White) 승리!")
     else:
         print("결과: 무승부 (Draw)")
+    black_score = info.get("black_score", env.black_score)
+    white_score = info.get("white_score", env.white_score)
+    margin = info.get("score_difference", black_score - white_score)
+    print(f"최종 점수: 흑 {black_score:.1f}점 - 백 {white_score:.1f}점")
+    if margin > 0:
+        print(f"점수 차: 흑이 {margin:.1f}점 앞섬")
+    elif margin < 0:
+        print(f"점수 차: 백이 {-margin:.1f}점 앞섬")
+    else:
+        print("점수 차: 0점 (동점)")
     print("=" * 30)
 
 if __name__ == "__main__":

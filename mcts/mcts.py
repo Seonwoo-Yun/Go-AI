@@ -28,14 +28,20 @@ class MCTS:
     """
     AlphaZero 스타일의 PUCT(Polynomial Upper Confidence Trees) 기반 MCTS 탐색기
     """
-    def __init__(self, model, c_puct=1.414, num_simulations=100):
-        if c_puct < 0:
-            raise ValueError("c_puct는 0 이상이어야 합니다.")
-        if num_simulations <= 0:
-            raise ValueError("num_simulations는 1 이상이어야 합니다.")
+    def __init__(
+        self, model, c_puct=1.414, num_simulations=100,
+        add_root_noise=False, dirichlet_alpha=0.3, noise_fraction=0.25,
+    ):
+        if dirichlet_alpha <= 0:
+            raise ValueError("dirichlet_alpha는 양수여야 합니다.")
+        if not 0.0 <= noise_fraction <= 1.0:
+            raise ValueError("noise_fraction은 0~1이어야 합니다.")
         self.model = model
         self.c_puct = c_puct                  # 탐색(Exploration)과 집중(Exploitation)의 균형 계수
         self.num_simulations = num_simulations  # 한 수 둘 때마다 돌릴 시뮬레이션 횟수
+        self.add_root_noise = add_root_noise
+        self.dirichlet_alpha = dirichlet_alpha
+        self.noise_fraction = noise_fraction
 
     def _evaluate_state(self, env):
         """현재 국면을 모델의 장치에서 평가하고, 원래 train/eval 모드를 복원합니다."""
@@ -71,7 +77,20 @@ class MCTS:
         valid_moves = env.get_valid_moves()
         policy = policy * valid_moves  # 유효하지 않은 수는 확률 0으로 마스킹
         sum_policy = np.sum(policy)
-        policy /= sum_policy       # 정규화
+        if sum_policy > 0:
+                    policy /= sum_policy
+        else:
+             policy = valid_moves.astype(np.float32) / np.sum(valid_moves)
+
+        if self.add_root_noise and self.noise_fraction > 0:
+            legal_actions = np.flatnonzero(valid_moves)
+            noise = np.random.dirichlet(
+                np.full(len(legal_actions), self.dirichlet_alpha, dtype=np.float64)
+            ).astype(np.float32)
+            policy[legal_actions] = (
+                (1.0 - self.noise_fraction) * policy[legal_actions]
+                + self.noise_fraction * noise
+            )
         
 
         # 루트 노드 자식들 생성
@@ -101,7 +120,10 @@ class MCTS:
                 valid_moves = sim_env.get_valid_moves()
                 policy = policy * valid_moves
                 sum_policy = np.sum(policy)
-                policy /= sum_policy
+                if sum_policy > 0:
+                    policy /= sum_policy
+                else:
+                    policy = valid_moves.astype(np.float32) / np.sum(valid_moves)
                 
 
                 # 새로 도달한 리프 노드에 자식 확장
@@ -110,14 +132,14 @@ class MCTS:
                         node.children[action] = Node(prior=policy[action], parent=node)
             else:
                 # 게임이 끝났다면 가상 환경의 승패 결과 반영 (현재 플레이어 관점 보상)
-                value = -float(sim_env.winner * sim_env.current_player)
+                value = float(sim_env.winner * sim_env.current_player)
 
             # --- [Step C: Backpropagation (역전파)] ---
             # 탐색 경로를 거슬러 올라가며 방문 횟수(N)와 가치 합산(W) 업데이트
             # 턴이 바뀔 때마다 관점이 반대(-value)가 됨을 주의
             # value는 리프에서 둘 차례인 플레이어 관점입니다. 자식 노드에는
             # 그 수를 둔 부모 플레이어 관점으로 저장해 PUCT에서 바로 비교합니다.
-            current_value = -value  
+            current_value=value  
             while node is not None:
                 node.visit_count += 1
                 node.value_sum += current_value
@@ -148,7 +170,9 @@ class MCTS:
         for action, child in node.children.items():
             # 악명 높은 PUCT 수식 적용
             u_score = self.c_puct * child.prior * (sqrt_total_visits / (1 + child.visit_count))
-            score = child.q_value + u_score
+            # 자식 노드 Q는 자식 상태의 플레이어(부모의 상대) 관점이다.
+            # 부모는 자신의 관점에서 유리한 자식을 선택하므로 부호를 뒤집는다.
+            score = -child.q_value + u_score
 
             if score > best_score:
                 best_score = score
