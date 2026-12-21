@@ -39,7 +39,9 @@ class AlphaZeroTrainer:
             self.optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
             self.model.load_state_dict(checkpoint['model_state_dict'])
             self.losses=checkpoint['losses']
-            if self.start_iteration == 0:
+            if "iteration" in checkpoint:
+                self.start_iteration = int(checkpoint["iteration"])
+            else:
                 match = re.search(r"go_net_iter_(\d+)\.pth$", os.path.basename(checkpoint_path))
                 if match:
                     self.start_iteration = int(match.group(1))
@@ -60,7 +62,7 @@ class AlphaZeroTrainer:
         env = GoEnv(board_size=self.board_size)
         mcts = MCTS(
             self.model,
-            c_puct=1.414,
+            c_puct=3.2,
             num_simulations=num_simulations,
             add_root_noise=True,
             dirichlet_alpha=0.3,
@@ -68,13 +70,12 @@ class AlphaZeroTrainer:
         )
         
         game_history = []  # [(state, policy_probs, current_player), ...]
+        opening_passes = {1: 0, -1: 0}
 
         while not env.done:
-            # 초반 30수까지는 temperature=1.0을 주어 다양한 수 탐색(Exploration) 유도
-            # 이후에는 temperature=0으로 수렴하여 가장 확실한 수 선택
-            temperature = 1.0 #if env.step_count < 50 else 0.3
-            
-            policy_probs, action = mcts.get_action_prob(env, temperature=temperature)
+            policy_probs, action = mcts.get_action_prob(env, temperature=1.0)
+            if env.step_count < 20 and action == env.pass_action:
+                opening_passes[env.current_player] += 1
             
             # 현재 상태와 MCTS가 계산한 확률 분포 저장
             game_history.append((env.get_encoded_state(), policy_probs, env.current_player))
@@ -83,6 +84,11 @@ class AlphaZeroTrainer:
             _, _, done, _ = env.step(action)
 
         winner = env.winner
+        result = {1: "흑승", -1: "백승", 0: "무승부"}[winner]
+        print(
+            f'{result}'
+            f"첫 20수 패스 흑 {opening_passes[1]}회 / 백 {opening_passes[-1]}회"
+        )
         training_data = []
 
         # 게임이 끝난 후, 각 수순에 최종 승패 보상(-1.0 ~ 1.0)을 역으로 매핑하여 학습 데이터 생성
@@ -280,8 +286,8 @@ if __name__ == "__main__":
         help="불러올 체크포인트 경로 (기본값: latest)",
     )
     parser.add_argument("--iterations", type=int, default=15)
-    parser.add_argument("--games-per-iteration", type=int, default=15)
-    parser.add_argument("--simulations", type=int, default=100)
+    parser.add_argument("--games-per-iteration", type=int, default=10)
+    parser.add_argument("--simulations", type=int, default=200)
     parser.add_argument("--training-steps", type=int, default=8)
     args = parser.parse_args()
     trainer = AlphaZeroTrainer(

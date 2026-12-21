@@ -7,6 +7,8 @@ class GoEnv:
     - 흑돌: 1, 백돌: -1, 빈칸: 0
     - 행동 공간(Action): 0 ~ 80 (9x9 좌표), 81 (Pass)
     """
+    HISTORY_LENGTH = 4
+
     def __init__(self, board_size=9, komi=5.5, max_steps=200):
         if board_size <= 0:
             raise ValueError("board_size는 1 이상이어야 합니다.")
@@ -22,6 +24,7 @@ class GoEnv:
     def reset(self):
         """게임을 초기 상태로 리셋합니다."""
         self.board = np.zeros((self.board_size, self.board_size), dtype=np.int8)
+        self._previous_boards = deque(maxlen=self.HISTORY_LENGTH - 1)
         self.current_player = 1       # 1: 흑(선공), -1: 백(후공)
         self.ko_point = None          # 패(Ko)로 인해 직후 턴에 착수 금지된 좌표 (r, c)
         self.consecutive_passes = 0   # 연속 패스 횟수 (2가 되면 대국 종료)
@@ -36,6 +39,8 @@ class GoEnv:
         """MCTS 트리 탐색 시 현재 환경을 빠르게 복제하기 위한 메서드"""
         env = GoEnv(self.board_size, self.komi, self.max_steps)
         env.board = self.board.copy()
+        # 저장된 보드 사본은 수정하지 않으므로 이력 큐만 복사한다.
+        env._previous_boards = self._previous_boards.copy()
         env.current_player = self.current_player
         env.ko_point = self.ko_point
         env.consecutive_passes = self.consecutive_passes
@@ -126,11 +131,7 @@ class GoEnv:
                 if self._is_valid_place(r, c, self.current_player):
                     valid_moves[r * self.board_size + c] = 1
         
-        # 첫 10수 동안은 착수 가능한 점이 남아 있으면 패스를 막는다.
-        # 다만 합법 착수가 전혀 없으면 게임이 진행될 수 있도록 패스를 허용한다.
-        valid_moves[self.pass_action] = int(
-            self.step_count >= 10 or not np.any(valid_moves[:self.pass_action])
-        )
+        valid_moves[self.pass_action] = 1
         return valid_moves
 
     def step(self, action):
@@ -150,8 +151,7 @@ class GoEnv:
 
         # 1. 패스(Pass) 처리
         if action == self.pass_action:
-            if not self.get_valid_moves()[self.pass_action]:
-                raise ValueError("첫 10수 동안 합법 착수가 남아 있으면 패스할 수 없습니다.")
+            previous_board = self.board.copy()
             self.consecutive_passes += 1
             self.ko_point = None
         else:
@@ -159,6 +159,7 @@ class GoEnv:
             if not self._is_valid_place(r, c, self.current_player):
                 raise ValueError(f"유효하지 않은 착수입니다: ({r}, {c})")
 
+            previous_board = self.board.copy()
             self.consecutive_passes = 0
             self.board[r, c] = self.current_player
             captured_stones = []
@@ -185,6 +186,7 @@ class GoEnv:
                 self.ko_point = None
 
         # 불법 수는 위에서 예외로 거부하므로, 유효한 행동만 수순에 반영합니다.
+        self._previous_boards.appendleft(previous_board)
         self.step_count += 1
 
         # 2. 종료 조건 확인 (연속 2회 패스 또는 최대 수 도달)
@@ -250,17 +252,15 @@ class GoEnv:
         return 0
 
     def get_encoded_state(self):
-        """
-        신경망(CNN/ResNet) 입력용 3채널 텐서 (3, 9, 9)를 생성합니다.
-        항상 '현재 턴 플레이어' 시점으로 정규화(Canonical Form)하여 학습 효율을 극대화합니다.
-        - Channel 0: 현재 플레이어의 돌 위치 (1 또는 0)
-        - Channel 1: 상대 플레이어의 돌 위치 (1 또는 0)
-        - Channel 2: 현재 플레이어가 흑(1)이면 1, 백(-1)이면 0
-        """
-        state = np.zeros((3, self.board_size, self.board_size), dtype=np.float32)
-        state[0] = (self.board == self.current_player).astype(np.float32)
-        state[1] = (self.board == -self.current_player).astype(np.float32)
-        state[2].fill(1.0 if self.current_player == 1 else 0.0)
+        """최근 보드부터 흑·백 채널을 한 쌍씩 쌓고 마지막에 현재 턴을 넣는다."""
+        state = np.zeros(
+            (2 * self.HISTORY_LENGTH + 1, self.board_size, self.board_size),
+            dtype=np.float32,
+        )
+        for index, board in enumerate((self.board, *self._previous_boards)):
+            state[2 * index] = board == 1
+            state[2 * index + 1] = board == -1
+        state[-1].fill(float(self.current_player == 1))
         return state
 
     def render(self):
