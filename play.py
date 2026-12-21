@@ -6,7 +6,7 @@ from env.go_env import GoEnv
 from model.network import GoNet
 from mcts.mcts import MCTS
 
-def play_game(checkpoint_path="checkpoint/go_net_iter_10.pth", num_simulations=100):
+def play_game(checkpoint_path="checkpoint/latest.pth", num_simulations=100):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"사용 중인 장치: {device}")
 
@@ -16,7 +16,8 @@ def play_game(checkpoint_path="checkpoint/go_net_iter_10.pth", num_simulations=1
 
     # 학습된 가중치 불러오기
     if os.path.exists(checkpoint_path):
-        model.load_state_dict(torch.load(checkpoint_path, map_location=device))
+        checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=True)
+        model.load_state_dict(checkpoint['model_state_dict'])
         print(f"체크포인트 로드 성공: {checkpoint_path}")
     else:
         print(f"경고: 체크포인트 파일({checkpoint_path})을 찾을 수 없습니다. 랜덤 가중치로 진행합니다.")
@@ -88,8 +89,18 @@ def play_game(checkpoint_path="checkpoint/go_net_iter_10.pth", num_simulations=1
         print("결과: 백(White) 승리!")
     else:
         print("결과: 무승부 (Draw)")
+    black_score = info.get("black_score", env.black_score)
+    white_score = info.get("white_score", env.white_score)
+    margin = info.get("score_difference", black_score - white_score)
+    print(f"최종 점수: 흑 {black_score:.1f}점 - 백 {white_score:.1f}점")
+    if margin > 0:
+        print(f"점수 차: 흑이 {margin:.1f}점 앞섬")
+    elif margin < 0:
+        print(f"점수 차: 백이 {-margin:.1f}점 앞섬")
+    else:
+        print("점수 차: 0점 (동점)")
     print("=" * 30)
 
 if __name__ == "__main__":
     # 학습시킨 최종 체크포인트 파일 경로 지정
-    play_game(checkpoint_path="checkpoint/go_net_iter_10.pth", num_simulations=150)
+    play_game(checkpoint_path="checkpoint/latest.pth", num_simulations=150)

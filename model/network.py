@@ -22,7 +22,7 @@ class ResidualBlock(nn.Module):
 class GoNet(nn.Module):
     """
     AlphaZero 스타일의 정책-가치 통합 신경망
-    - 입력: (Batch, 3, 9, 9) 텐서 (내 돌, 상대 돌, 턴 정보)
+    - 입력: (Batch, 9, board_size, board_size): 최근 보드 4개의 흑·백 돌, 현재 턴
     - 출력 1 (Policy): (Batch, 82) 각 행동(착수 위치 81개 + 패스 1개)의 확률 분포
     - 출력 2 (Value): (Batch, 1) 현재 국면의 승률 예측 (-1.0 ~ 1.0)
     """
@@ -31,8 +31,8 @@ class GoNet(nn.Module):
         self.board_size = board_size
         self.action_size = board_size * board_size + 1  # 82
 
-        # 1. 초기 특징 추출 레이어 (Input: 3채널 -> Feature: num_channels채널)
-        self.start_conv = nn.Conv2d(3, num_channels, kernel_size=3, padding=1, bias=False)
+        # 1. 초기 특징 추출 레이어
+        self.start_conv = nn.Conv2d(9, num_channels, kernel_size=3, padding=1, bias=False)
         self.start_bn = nn.BatchNorm2d(num_channels)
 
         # 2. 잔차 블록 (ResNet Backbone)
@@ -52,6 +52,11 @@ class GoNet(nn.Module):
         self.value_fc2 = nn.Linear(64, 1)
 
     def forward(self, x):
+        # 모든 시점의 흑·백 쌍을 현재 플레이어와 상대 순서로 맞춘다.
+        turn = x[:, -1:]
+        history = x[:, :-1].reshape(x.size(0), 4, 2, *x.shape[-2:])
+        history = torch.where(turn.unsqueeze(1) > 0.5, history, history.flip(dims=(2,)))
+        x = torch.cat((history.flatten(1, 2), turn), dim=1)
         # 공통 특징 추출 부문
         x = F.relu(self.start_bn(self.start_conv(x)))
         for block in self.res_blocks:
@@ -71,20 +76,3 @@ class GoNet(nn.Module):
         return policy_logits, value
 
 
-# ==========================================
-# 신경망 모델 동작 검증 테스트 코드
-# ==========================================
-if __name__ == "__main__":
-    # 뱃지 크기 1, 채널 3, 9x9 보드 가상 상태 생성
-    dummy_state = torch.randn(1, 3, 9, 9)
-    
-    model = GoNet(board_size=9, num_channels=64, num_res_blocks=4)
-    model.eval()
-    
-    with torch.no_grad():
-        policy_logits, value = model(dummy_state)
-        
-    print(f"모델 생성 및 순전파 테스트 완료!")
-    print(f"정책(Policy) 출력 크기: {policy_logits.shape} (기대값: torch.Size([1, 82]))")
-    print(f"가치(Value) 출력 크기: {value.shape} (기대값: torch.Size([1, 1]))")
-    print(f"현재 국면 예측 승률 값: {value.item():.4f}")
